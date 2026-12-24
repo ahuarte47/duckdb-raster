@@ -1,6 +1,7 @@
 #include "gdal_module.hpp"
 #include "function_builder.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/main/settings.hpp"
 
 // GDAL
 #include "cpl_string.h"
@@ -21,8 +22,11 @@ struct RT_GdalConfig {
 	//------------------------------------------------------------------------------------------------------------------
 
 	//! Set a GDAL configuration option (equivalent to CPLSetConfigOption).
-	static void Execute(DataChunk &args, ExpressionState & /*state*/, Vector &result) {
+	static void Execute(DataChunk &args, ExpressionState &state, Vector &result) {
 		D_ASSERT(args.data.size() == 2);
+		if (Settings::Get<LockConfigurationSetting>(state.GetContext())) {
+			throw PermissionException("Cannot change GDAL configuration while lock_configuration is true");
+		}
 		const idx_t count = args.size();
 		args.Flatten();
 
@@ -55,6 +59,8 @@ struct RT_GdalConfig {
 
 		This is useful, for example, to allow unauthenticated access to public S3 buckets
 		when using GDAL-native VSI paths.
+
+		This function cannot be used when `lock_configuration` is true.
 	)";
 
 	static constexpr auto EXAMPLE = R"(

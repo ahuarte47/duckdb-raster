@@ -108,6 +108,7 @@ The `RT_Read` function accepts parameters, most of them optional:
 | `data_format` | VARCHAR | Compression format used when packing the pixel data into the BLOB. See the data format table in the BLOB structure section below. `RAW` (uncompressed) is the default. |
 | `blocksize_x` | INTEGER | The block size of the tile in the x direction. You can use this parameter to override the original block size of the raster. |
 | `blocksize_y` | INTEGER | The block size of the tile in the y direction. You can use this parameter to override the original block size of the raster. |
+| `x_min`, `y_min`, `x_max`, `y_max` | DOUBLE | Optional bounding box in the raster's coordinate reference system. Specify all four values to read only intersecting tiles. |
 | `skip_empty_tiles` | BOOLEAN | When `true`, tiles that contain no data are omitted from the output (checks the `GDAL_DATA_COVERAGE_STATUS_DATA` flag when supported). `true` is the default. |
 | `datacube` | BOOLEAN | When `true`, all bands are merged into a single `datacube` column; otherwise each band is returned as a separate `databand_N` column. `false` is the default. |
 
@@ -161,6 +162,8 @@ The data band columns are a BLOB with the following internal structure:
 The default `data_format` is `RAW` (uncompressed). Choosing a compressed format reduces BLOB size and memory usage at the cost of additional CPU overhead. Any arithmetic operation on a datacube automatically decompresses and promotes values to double precision internally, so if you intend to perform calculations it is more efficient not to use compression at read time. Use `RT_Cube2Type<TYPE>` to convert the result back to the desired data type before writing to a new file.
 
 `RT_Read` supports filter pushdown on all non-BLOB columns. Use the `bbox` struct or the `geometry` column to spatially filter tiles before the pixel data is loaded, which avoids reading unnecessary data from disk.
+
+For a small spatial window or point sample, provide `x_min`, `y_min`, `x_max`, and `y_max` directly to `RT_Read`. Coordinates use the raster's CRS. The scan skips non-intersecting tiles before loading band data; keeping the default block size is recommended for COGs.
 
 By using `RT_Read`, the extension also provides “replacement scans” for common raster file formats (`.tif`, `.img`, `.vrt`), allowing you to query files of these formats as if they were tables directly.
 
@@ -234,10 +237,7 @@ The `RT_ReadCells` function accepts parameters, most of them optional:
 | `warp_options` | VARCHAR[] | An optional list of warp options passed to reproject or warp the raster. It accepts the same options as the GDAL `Warp` tool (https://gdal.org/en/stable/programs/gdalwarp.html). |
 | `separate_bands` | BOOLEAN | `true` means that each input goes into a separate band in the VRT dataset. Otherwise, the files are considered as source rasters of a larger mosaic and the VRT file has the same number of bands as the input files. Only for multi-file version of the function. `false` is the default. |
 | `ignore_nodata` | INTEGER | An optional parameter to ignore cells with nodata values. It accepts the following values: `0` (default) to never ignore cells, `1` to ignore cells with at least one band having a nodata value, and `2` to ignore cells with all bands having nodata values. |
-| `x_min` | DOUBLE | An optional parameter specifying the minimum x coordinate of the bounding box for spatial pre-filtering. |
-| `y_min` | DOUBLE | An optional parameter specifying the minimum y coordinate of the bounding box for spatial pre-filtering. |
-| `x_max` | DOUBLE | An optional parameter specifying the maximum x coordinate of the bounding box for spatial pre-filtering. |
-| `y_max` | DOUBLE | An optional parameter specifying the maximum y coordinate of the bounding box for spatial pre-filtering. |
+| `x_min`, `y_min`, `x_max`, `y_max` | DOUBLE | Optional bounding box in the raster's coordinate reference system. Specify all four values to read only intersecting cells. |
 
 This is the list of columns returned by `RT_ReadCells`:
 
@@ -252,6 +252,8 @@ This is the list of columns returned by `RT_ReadCells`:
 Note that GDAL is single-threaded, so this table function cannot fully exploit DuckDB parallelism.
 
 `RT_ReadCells` supports filter pushdown on all non-BLOB columns. Use the `x` and `y` columns or the `geometry` column to spatially filter tiles before the pixel data is loaded, which avoids reading unnecessary data from disk.
+
+For a small spatial window or point sample, provide `x_min`, `y_min`, `x_max`, and `y_max` directly to `RT_ReadCells`. Coordinates use the raster's CRS. The scan skips non-intersecting cells before loading band data; keeping the default block size is recommended for COGs.
 
 #### Signature
 

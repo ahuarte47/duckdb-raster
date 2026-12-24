@@ -1,0 +1,36 @@
+# name: test/sql/rt_security.test
+# description: Ensure raster access respects DuckDB security settings
+# group: [sql]
+
+require raster
+
+statement ok
+SET enable_external_access = false;
+
+statement error
+SELECT count(*) FROM RT_Read('./data/overlay-sample.tiff');
+----
+Cannot access file "./data/overlay-sample.tiff" - file system operations are disabled by configuration
+
+statement error
+SELECT count(*) FROM RT_ReadCells('./data/overlay-sample.tiff');
+----
+Cannot access file "./data/overlay-sample.tiff" - file system operations are disabled by configuration
+
+statement error
+SELECT count(*) FROM RT_ReadCells('/vsisubfile/data/overlay-sample.tiff');
+----
+Cannot open file '/vsisubfile/data/overlay-sample.tiff' with VSI prefix: External access is disabled
+
+statement ok
+SET lock_configuration = true;
+
+statement error
+SELECT RT_GdalConfig('AWS_NO_SIGN_REQUEST', 'YES');
+----
+Cannot change GDAL configuration while lock_configuration is true
+
+statement error
+SET lock_configuration = false;
+----
+Cannot change configuration option "lock_configuration" - the configuration has been locked

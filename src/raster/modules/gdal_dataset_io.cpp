@@ -3,8 +3,6 @@
 // Just for RASTER_SCAN_DEBUG_LOG macro
 #include "../raster_utils.hpp"
 
-// DuckDB
-#include "duckdb/common/file_system.hpp"
 // GDAL
 #include "gdal_utils.h"
 
@@ -16,17 +14,11 @@ namespace duckdb {
 
 //! Resolve a file path into a GDAL-accessible path.
 std::string DuckDBDatasetFactory::GdalFilePath(ClientContext &context, const std::string &file_path) {
-	// Remote paths are routed through DuckDB's custom VSI handler by prepending the registered
-	// DuckDBFileSystemPrefix, so that GDAL I/O calls are transparently forwarded to DuckDB's
-	// own file system (e.g. HTTP, S3, Azure, ...).
-	// Other paths are returned unchanged for GDAL to handle them directly.
-	if (FileSystem::IsRemoteFile(file_path)) {
-		const auto &file_prefix = DuckDBFileSystemPrefix::GetOrCreate(context);
-		const auto prefixed_path = file_prefix.AddPrefix(file_path);
-		RASTER_SCAN_DEBUG_LOG(1, "Prefix remote file path: '%s' to '%s'", file_path.c_str(), prefixed_path.c_str());
-		return prefixed_path;
-	}
-	return file_path;
+	// Check every user path before GDAL opens it; ordinary paths use DuckDB's file system.
+	const auto &file_prefix = DuckDBFileSystemPrefix::GetOrCreate(context);
+	const auto prefixed_path = file_prefix.AddPrefix(file_path);
+	RASTER_SCAN_DEBUG_LOG(1, "Prefix GDAL file path: '%s' to '%s'", file_path.c_str(), prefixed_path.c_str());
+	return prefixed_path;
 }
 
 //! Convert a named parameter map to an array suitable for passing to GDAL functions.

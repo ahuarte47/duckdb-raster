@@ -165,6 +165,37 @@ struct RT_Read {
 		}
 	};
 
+	static GeometryExtent GetPrefilterBox(const named_argument_map_t &params) {
+		const bool has_x_min = params.find("x_min") != params.end();
+		const bool has_y_min = params.find("y_min") != params.end();
+		const bool has_x_max = params.find("x_max") != params.end();
+		const bool has_y_max = params.find("y_max") != params.end();
+
+		if (!has_x_min && !has_y_min && !has_x_max && !has_y_max) {
+			return GeometryExtent::Empty();
+		}
+		if (!(has_x_min && has_y_min && has_x_max && has_y_max)) {
+			throw InvalidInputException("The x_min, y_min, x_max, and y_max parameters must be specified together");
+		}
+
+		const double x_min = params.at("x_min").GetValue<double>();
+		const double y_min = params.at("y_min").GetValue<double>();
+		const double x_max = params.at("x_max").GetValue<double>();
+		const double y_max = params.at("y_max").GetValue<double>();
+
+		if (x_min > x_max || y_min > y_max) {
+			throw InvalidInputException("The minimum coordinates must not exceed the maximum coordinates");
+		}
+
+		RASTER_SCAN_DEBUG_LOG(1, "Prefilter bounding box: (x_min=%f, y_min=%f, x_max=%f, y_max=%f)", x_min, y_min,
+		                      x_max, y_max);
+
+		GeometryExtent result = GeometryExtent::Empty();
+		result.Extend(VertexXY {x_min, y_min});
+		result.Extend(VertexXY {x_max, y_max});
+		return result;
+	}
+
 	static unique_ptr<FunctionData> BindUniqueFile(ClientContext &context, TableFunctionBindInput &input,
 	                                               vector<LogicalType> &return_types, vector<Identifier> &names) {
 		std::vector<std::string> file_names;
@@ -447,6 +478,7 @@ struct RT_Read {
 		result->parameters = params;
 		result->data_format = data_format;
 		result->skip_empty_tiles = skip_empty_tiles;
+		result->prefilter_box = GetPrefilterBox(params);
 		result->make_datacube = make_datacube;
 		result->dataset = std::move(dataset);
 		result->child_datasets = std::move(child_datasets);
@@ -667,6 +699,7 @@ struct RT_Read {
 
 		const auto &metadata_ds = bind_data.metadata_ds;
 		const auto &gt = bind_data.geo_transform;
+		const GeometryExtent &prefilter_box = bind_data.prefilter_box;
 		const int32_t raster_size_x = bind_data.raster_size_x;
 		const int32_t raster_size_y = bind_data.raster_size_y;
 		const int32_t block_size_x = bind_data.block_size_x;
@@ -677,8 +710,16 @@ struct RT_Read {
 		const int32_t size_x = MinValue<int32_t>(block_size_x, raster_size_x - offset_x);
 		const int32_t size_y = MinValue<int32_t>(block_size_y, raster_size_y - offset_y);
 
-		FilterEval *filter_eval = bind_data.filter_eval.get();
-		const auto &column_ids = bind_data.column_ids;
+		// Prefilter the tile if a prefilter bounding box was defined.
+		if (prefilter_box.HasXY()) {
+			const GeometryExtent tile_extent =
+			    RasterUtils::RasterRectToWorldRect(gt, offset_x, offset_y, offset_x + size_x, offset_y + size_y);
+
+			if (!tile_extent.IntersectsXY(prefilter_box)) {
+				RASTER_SCAN_DEBUG_LOG(3, " > txy=(%d, %d): tile outside prefilter box, skipped", tile_x, tile_y);
+				return false;
+			}
+		}
 
 		// Skip empty/sparse tiles (SPARSE_OK GeoTIFF optimization).
 		// GetDataCoverageStatus() returns GDAL_DATA_COVERAGE_STATUS_EMPTY when the tile
@@ -693,6 +734,9 @@ struct RT_Read {
 				return false;
 			}
 		}
+
+		FilterEval *filter_eval = bind_data.filter_eval.get();
+		const auto &column_ids = bind_data.column_ids;
 
 		const Point2D pt0 = RasterUtils::RasterCoordToWorldCoord(gt, offset_x, offset_y);
 		const Point2D pt1 = RasterUtils::RasterCoordToWorldCoord(gt, offset_x + size_x, offset_y);
@@ -946,6 +990,7 @@ struct RT_Read {
 		| `data_format` | VARCHAR | Compression format used when packing the pixel data into the BLOB. See the data format table in the BLOB structure section below. `RAW` (uncompressed) is the default. |
 		| `blocksize_x` | INTEGER | The block size of the tile in the x direction. You can use this parameter to override the original block size of the raster. |
 		| `blocksize_y` | INTEGER | The block size of the tile in the y direction. You can use this parameter to override the original block size of the raster. |
+		| `x_min`, `y_min`, `x_max`, `y_max` | DOUBLE | Optional bounding box in the raster's coordinate reference system. All four values must be provided. Only intersecting tiles are read. |
 		| `skip_empty_tiles` | BOOLEAN | When `true`, tiles that contain no data are omitted from the output (checks the `GDAL_DATA_COVERAGE_STATUS_DATA` flag when supported). `true` is the default. |
 		| `datacube` | BOOLEAN | When `true`, all bands are merged into a single `datacube` column; otherwise each band is returned as a separate `databand_N` column. `false` is the default. |
 
@@ -998,6 +1043,10 @@ struct RT_Read {
 			    .Add("data_format", LogicalType::VARCHAR)
 			    .Add("blocksize_x", LogicalType::INTEGER)
 			    .Add("blocksize_y", LogicalType::INTEGER)
+			    .Add("x_min", LogicalType::DOUBLE)
+			    .Add("y_min", LogicalType::DOUBLE)
+			    .Add("x_max", LogicalType::DOUBLE)
+			    .Add("y_max", LogicalType::DOUBLE)
 			    .Add("skip_empty_tiles", LogicalType::BOOLEAN)
 			    .Add("datacube", LogicalType::BOOLEAN);
 		};
@@ -1266,23 +1315,6 @@ struct RT_ReadCells {
 			return_types.emplace_back(RasterUtils::GdalTypeToLogicalType(raster_type));
 		}
 
-		// Prefilter bounding box.
-
-		GeometryExtent prefilter_box = GeometryExtent::Empty();
-
-		if (params.find("x_min") != params.end() && params.find("y_min") != params.end() &&
-		    params.find("x_max") != params.end() && params.find("y_max") != params.end()) {
-			double x_min = params.at("x_min").GetValue<double>();
-			double y_min = params.at("y_min").GetValue<double>();
-			double x_max = params.at("x_max").GetValue<double>();
-			double y_max = params.at("y_max").GetValue<double>();
-			prefilter_box.Extend(VertexXY {x_min, y_min});
-			prefilter_box.Extend(VertexXY {x_max, y_max});
-
-			RASTER_SCAN_DEBUG_LOG(1, "Prefilter bounding box: (x_min=%f, y_min=%f, x_max=%f, y_max=%f)", x_min, y_min,
-			                      x_max, y_max);
-		}
-
 		// Return the bind data.
 
 		auto result = make_uniq<RT_Read::BindData>();
@@ -1291,7 +1323,7 @@ struct RT_ReadCells {
 		result->data_format = DataFormat::RAW;
 		result->skip_empty_tiles = true;
 		result->ignore_cells = ignore_cells;
-		result->prefilter_box = prefilter_box;
+		result->prefilter_box = RT_Read::GetPrefilterBox(params);
 		result->make_datacube = false;
 		result->dataset = std::move(dataset);
 		result->child_datasets = std::move(child_datasets);
@@ -1428,6 +1460,18 @@ struct RT_ReadCells {
 		const int32_t count = size_x * size_y - local_cell_id;
 		idx_t row_idx = row_index;
 
+		// Prefilter the tile if a prefilter bounding box was defined.
+		if (prefilter_box.HasXY()) {
+			const GeometryExtent tile_extent =
+			    RasterUtils::RasterRectToWorldRect(gt, offset_x, offset_y, offset_x + size_x, offset_y + size_y);
+
+			if (!tile_extent.IntersectsXY(prefilter_box)) {
+				RASTER_SCAN_DEBUG_LOG(3, " > txy=(%d, %d): tile outside prefilter box, skipped", tile_x, tile_y);
+				result.processed += count;
+				return result;
+			}
+		}
+
 		// Skip empty/sparse tiles (SPARSE_OK GeoTIFF optimization).
 		// GetDataCoverageStatus() returns GDAL_DATA_COVERAGE_STATUS_EMPTY when the tile
 		// has no physical data in the file. GDAL_DATA_COVERAGE_STATUS_UNIMPLEMENTED means
@@ -1438,18 +1482,6 @@ struct RT_ReadCells {
 
 			if (!(cov & GDAL_DATA_COVERAGE_STATUS_UNIMPLEMENTED) && !(cov & GDAL_DATA_COVERAGE_STATUS_DATA)) {
 				RASTER_SCAN_DEBUG_LOG(3, " > txy=(%d, %d): empty sparse tile, skipped", tile_x, tile_y);
-				result.processed += count;
-				return result;
-			}
-		}
-
-		// Prefilter the tile if a prefilter bounding box was defined.
-		if (prefilter_box.HasXY()) {
-			const GeometryExtent tile_extent =
-			    RasterUtils::RasterRectToWorldRect(gt, offset_x, offset_y, offset_x + size_x, offset_y + size_y);
-
-			if (!tile_extent.IntersectsXY(prefilter_box)) {
-				RASTER_SCAN_DEBUG_LOG(3, " > txy=(%d, %d): tile outside prefilter box, skipped", tile_x, tile_y);
 				result.processed += count;
 				return result;
 			}
