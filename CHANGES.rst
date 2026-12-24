@@ -1,6 +1,13 @@
 Release history
 ---------------
 
+1.8.2
+++++++++++++++++++
+
+- Updated GDAL dataset opening to use DuckDB's custom VSI file system prefix for all file paths.
+- The function `RT_Read` now supports bounding box parameters (`x_min`, `y_min`, `x_max`, `y_max`) to prefilter the raster data.
+- The function `RT_GdalConfig` now fails when `lock_configuration` is set.
+
 1.8.1
 ++++++++++++++++++
 
